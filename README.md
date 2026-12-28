@@ -7,6 +7,12 @@
 - بعد از وصل شدن، آدرس لَن زیر دکمه نوشته می‌شود، مثل `192.168.1.103:10808`
 - اپ روی گوشی یک پروکسی **SOCKS5 + HTTP** باز می‌کند (فقط TCP، بدون احراز هویت) و ترافیک خروجی را از `nfqws2` (zapret2) عبور می‌دهد
 
+## دانلود و نصب
+
+از صفحهٔ ریلیزها APK را بگیرید: [zapret-share-arm64-v8a.apk](https://github.com/amiraliandma/zapret2-share-android/releases/latest/download/zapret-share-arm64-v8a.apk) (حدود ۳۷۰ کیلوبایت)
+
+یا از artifact آخرین اجرای [Actions](https://github.com/amiraliandma/zapret2-share-android/actions) (فایل zip را باز کنید و APK داخلش را نصب کنید).
+
 ## پیش‌نیازها
 
 - گوشی **arm64-v8a** با اندروید ۷ به بالا
