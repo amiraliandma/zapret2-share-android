@@ -49,6 +49,7 @@ jobs:
           export AR=$TOOLCHAIN/bin/llvm-ar
           export RANLIB=$TOOLCHAIN/bin/llvm-ranlib
           export STRIP=$TOOLCHAIN/bin/llvm-strip
+          export PKG_CONFIG_PATH="$DEPS_DIR/lib/pkgconfig"
           mkdir -p "$DEPS_DIR"
 
           # luajit2 (static, GC64, no FFI)
