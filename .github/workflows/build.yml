@@ -1,0 +1,114 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - README.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v4
+        with:
+          path: app-src
+
+      - name: Checkout zapret2 v1.0.9
+        uses: actions/checkout@v4
+        with:
+          repository: bol-van/zapret2
+          ref: v1.0.9
+          path: zapret2
+
+      - name: Build nfqws2 (arm64-v8a)
+        env:
+          API: "21"
+          TARGET: aarch64-linux-android
+          LUAJIT_RELEASE: 2.1-20250826
+          MINSIZE: "-Oz -flto=auto -ffunction-sections -fdata-sections"
+          LDMINSIZE: "-Wl,--gc-sections -flto=auto"
+        run: |
+          set -euo pipefail
+          DEPS_DIR=$GITHUB_WORKSPACE/deps
+          PAGESIZE="-Wl,-z,max-page-size=16384"
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$NDK" ]; then NDK=$(ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | sort -V | tail -1 || true); fi
+          if [ ! -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then echo "NDK clang not found in '$NDK'"; exit 1; fi
+          TOOLCHAIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64
+          export CC="$TOOLCHAIN/bin/clang --target=$TARGET$API"
+          export AR=$TOOLCHAIN/bin/llvm-ar
+          export RANLIB=$TOOLCHAIN/bin/llvm-ranlib
+          export STRIP=$TOOLCHAIN/bin/llvm-strip
+          mkdir -p "$DEPS_DIR"
+
+          # luajit2 (static, GC64, no FFI)
+          wget -qO- "https://github.com/openresty/luajit2/archive/refs/tags/v$LUAJIT_RELEASE.tar.gz" | tar -xz
+          (
+            cd luajit2-*
+            make BUILDMODE=static XCFLAGS="-DLUAJIT_DISABLE_FFI" HOST_CC="cc" CROSS= CC="$CC" TARGET_AR="$AR rcus" TARGET_STRIP=$STRIP TARGET_CFLAGS="$MINSIZE" TARGET_LDFLAGS="$LDMINSIZE" -j"$(nproc)"
+            make install PREFIX= DESTDIR="$DEPS_DIR"
+          )
+
+          # netfilter libraries (static)
+          wget -qO- https://www.netfilter.org/pub/libnfnetlink/libnfnetlink-1.0.2.tar.bz2 | tar -xj
+          wget -qO- https://www.netfilter.org/pub/libmnl/libmnl-1.0.5.tar.bz2 | tar -xj
+          wget -qO- https://www.netfilter.org/pub/libnetfilter_queue/libnetfilter_queue-1.0.5.tar.bz2 | tar -xj
+          patch -p1 -d libnetfilter_queue-* -i "$GITHUB_WORKSPACE/zapret2/.github/workflows/libnetfilter_queue-android.patch"
+          for i in libmnl libnfnetlink libnetfilter_queue; do
+            (
+              cd $i-*
+              CFLAGS="$MINSIZE -Wno-implicit-function-declaration" LDFLAGS="$LDMINSIZE" ./configure --prefix= --host=$TARGET --enable-static --disable-shared --disable-dependency-tracking
+              make install -j"$(nproc)" DESTDIR="$DEPS_DIR"
+            )
+            sed -i "s|^prefix=.*|prefix=$DEPS_DIR|g" "$DEPS_DIR/lib/pkgconfig/$i.pc"
+          done
+
+          # nfqws2
+          CFLAGS="-DZAPRET_GH_VER=v1.0.9 -DZAPRET_GH_HASH=$GITHUB_SHA -I$DEPS_DIR/include" LDFLAGS="-L$DEPS_DIR/lib $PAGESIZE" \
+          make -C zapret2/nfq2 android LUA_JIT=1 LUA_CFLAGS="-I$DEPS_DIR/include/luajit-2.1" LUA_LIB="-L$DEPS_DIR/lib -lluajit-5.1" -j"$(nproc)"
+
+          ls -l zapret2/nfq2/nfqws2
+          file zapret2/nfq2/nfqws2
+          cp zapret2/nfq2/nfqws2 app-src/app/src/main/assets/nfqws2
+          chmod 755 app-src/app/src/main/assets/nfqws2
+
+      - name: Stage lua assets
+        run: |
+          set -euo pipefail
+          A=app-src/app/src/main/assets
+          mkdir -p "$A/lua"
+          cp zapret2/lua/zapret-lib.lua zapret2/lua/zapret-antidpi.lua "$A/lua/"
+          ls -l "$A" "$A/lua" "$A/files"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build APK
+        working-directory: app-src
+        run: |
+          set -euxo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk zapret-share-arm64-v8a.apk
+          ls -l zapret-share-arm64-v8a.apk
+          sha256sum zapret-share-arm64-v8a.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: zapret-share-arm64-v8a
+          path: app-src/zapret-share-arm64-v8a.apk
+          if-no-files-found: error
