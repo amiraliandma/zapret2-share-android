@@ -17,10 +17,16 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 
-/** Mixed SOCKS5 (CONNECT, no auth) + HTTP proxy (CONNECT + plain forwarding). TCP only. */
+/**
+ * Mixed SOCKS5 (CONNECT, no auth) + HTTP proxy (CONNECT + plain forwarding). TCP only, no root.
+ * For TLS tunnels (port 443) the first client payload (ClientHello) is written in two TCP segments
+ * so DPI that only inspects the first segment cannot see the full SNI.
+ */
 final class ProxyServer {
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int HEAD_LIMIT = 131072;
+    private static final int TLS_SPLIT = 3;
+    private static final int TLS_PAUSE_MS = 10;
 
     private final int port;
     private volatile boolean running;
@@ -76,6 +82,7 @@ final class ProxyServer {
 
     private void handle(Socket c) {
         Socket s = null;
+        boolean[] split = {false};
         try {
             c.setTcpNoDelay(true);
             InputStream in = new BufferedInputStream(c.getInputStream(), 16384);
@@ -83,11 +90,11 @@ final class ProxyServer {
             int first = in.read();
             if (first < 0) return;
             if (first == 0x05) {
-                s = socks(in, out);
+                s = socks(in, out, split);
             } else {
-                s = http(first, in, out);
+                s = http(first, in, out, split);
             }
-            if (s != null) relay(c, s);
+            if (s != null) relay(c, s, in, split[0]);
         } catch (Exception ignored) {
         } finally {
             closeQuietly(s);
@@ -96,7 +103,7 @@ final class ProxyServer {
     }
 
     // ------------------------------------------------------------------ SOCKS5
-    private Socket socks(InputStream in, OutputStream out) throws IOException {
+    private Socket socks(InputStream in, OutputStream out, boolean[] split) throws IOException {
         int nm = in.read();
         if (nm < 0) return null;
         byte[] methods = readFully(in, nm);
@@ -136,6 +143,7 @@ final class ProxyServer {
             return null;
         }
         socksReply(out, 0x00);
+        split[0] = dport == 443;
         return s;
     }
 
@@ -145,7 +153,7 @@ final class ProxyServer {
     }
 
     // ------------------------------------------------------------------ HTTP
-    private Socket http(int first, InputStream in, OutputStream out) throws IOException {
+    private Socket http(int first, InputStream in, OutputStream out, boolean[] split) throws IOException {
         ByteArrayOutputStream head = new ByteArrayOutputStream();
         head.write(first);
         int b = first;
@@ -159,7 +167,7 @@ final class ProxyServer {
             if (b == pattern[matched]) matched++;
             else matched = (b == 13) ? 1 : 0;
         }
-        String[] lines = new String(head.toByteArray(), StandardCharsets.ISO_8859_1).split("\r\n");
+        String[] lines = new String(head.toByteArray(), StandardCharsets.ISO_8859_1).split("\\r\\n");
         String[] req = lines[0].split(" ", 3);
         if (req.length < 3) {
             sendError(out, "400 Bad Request", "");
@@ -170,9 +178,14 @@ final class ProxyServer {
 
         if ("CONNECT".equalsIgnoreCase(method)) {
             String[] hp = splitHostPort(target, 443);
+            int cport = 443;
+            try {
+                cport = Integer.parseInt(hp[1]);
+            } catch (NumberFormatException ignored) {
+            }
             Socket s;
             try {
-                s = connect(hp[0], Integer.parseInt(hp[1]));
+                s = connect(hp[0], cport);
             } catch (Exception e) {
                 sendError(out, "502 Bad Gateway", "");
                 return null;
@@ -184,6 +197,7 @@ final class ProxyServer {
                 closeQuietly(s);
                 throw e;
             }
+            split[0] = cport == 443;
             return s;
         }
 
@@ -317,10 +331,10 @@ final class ProxyServer {
     }
 
     // ------------------------------------------------------------------ relay
-    private static void relay(Socket c, Socket s) {
+    private static void relay(Socket c, Socket s, InputStream clientIn, boolean split) throws IOException {
         CountDownLatch latch = new CountDownLatch(2);
-        Thread t1 = pump(c, s, latch);
-        Thread t2 = pump(s, c, latch);
+        Thread t1 = pump(clientIn, s, latch, split);
+        Thread t2 = pump(s.getInputStream(), c, latch, false);
         t1.start();
         t2.start();
         try {
@@ -329,16 +343,29 @@ final class ProxyServer {
         }
     }
 
-    private static Thread pump(final Socket from, final Socket to, final CountDownLatch latch) {
+    private static Thread pump(final InputStream in, final Socket to, final CountDownLatch latch, final boolean splitFirst) {
         Thread t = new Thread(() -> {
             try {
-                InputStream in = from.getInputStream();
                 OutputStream out = to.getOutputStream();
                 byte[] buf = new byte[16384];
+                boolean first = true;
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    out.flush();
+                    if (first && splitFirst && n > TLS_SPLIT && buf[0] == 0x16) {
+                        // send the first bytes of ClientHello alone, then the rest
+                        out.write(buf, 0, TLS_SPLIT);
+                        out.flush();
+                        try {
+                            Thread.sleep(TLS_PAUSE_MS);
+                        } catch (InterruptedException ignored) {
+                        }
+                        out.write(buf, TLS_SPLIT, n - TLS_SPLIT);
+                        out.flush();
+                    } else {
+                        out.write(buf, 0, n);
+                        out.flush();
+                    }
+                    first = false;
                 }
             } catch (IOException ignored) {
             } finally {
