@@ -6,7 +6,7 @@
 
 ## دانلود و نصب
 
-از صفحهٔ ریلیزها APK را بگیرید: [zapret-share-arm64-v8a.apk](https://github.com/amiraliandma/zapret2-share-android/releases/latest/download/zapret-share-arm64-v8a.apk) (چند ده کیلوبایت)
+از صفحهٔ ریلیزها APK را بگیرید: [zapret-share-arm64-v8a.apk](https://github.com/amiraliandma/zapret2-share-android/releases/latest/download/zapret-share-arm64-v8a.apk) (حدود ۱۹ کیلوبایت)
 
 یا از artifact آخرین اجرای [Actions](https://github.com/amiraliandma/zapret2-share-android/actions) (فایل zip را باز کنید و APK داخلش را نصب کنید).
 
